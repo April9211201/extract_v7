@@ -36,6 +36,17 @@ public class OrderTimeSeries {
     private String action;//多空方向
     private Integer step;//最佳入场step
     private  double[] inPrice;
+
+    /**
+     * 可选：用于存放任意“动态指标/因子”序列。
+     * key: 指标名（建议与CSV表头一致）
+     * value: 与 timestamps 同长度的 double[]
+     *
+     * 说明：这个字段是“向后兼容”的：
+     * - 不会影响原有 6 个字段(close/open/atr/TH/TL/values) 的使用与输出。
+     * - 仅在你传入 selectedFeatures 且包含这些新指标时才会被使用。
+     */
+    private Map<String, double[]> extraFeatures;
     public OrderTimeSeries(String orderId, double[] timestamps, double[] values,double[] close,double[] open,double[] atr,double[]TH,double[]TL,String[] valueTime,double[] inPrice) {
         if (timestamps == null || values == null) {
             throw new IllegalArgumentException("时间和收益数组不能为null");
@@ -53,6 +64,68 @@ public class OrderTimeSeries {
         this.TL = Arrays.copyOf(TL,TL.length);
         this.valueTime = valueTime;
         this.inPrice = Arrays.copyOf(inPrice,inPrice.length);
+    }
+
+    /**
+     * 统一的“按指标名取序列”入口：
+     * - 对于原有字段：走原 getter
+     * - 对于新指标：从 extraFeatures 读取
+     */
+    public double[] getSeriesByName(String featureName) {
+        if (featureName == null) {
+            return null;
+        }
+        String k = featureName.trim();
+        if (k.isEmpty()) {
+            return null;
+        }
+        String kl = k.toLowerCase();
+
+        // 原有6指标的别名兼容（保持老逻辑不变）
+        if (kl.equals("values") || kl.equals("profit") || kl.equals("收益")) {
+            return getValues();
+        }
+        if (kl.equals("close")) {
+            return getClose();
+        }
+        if (kl.equals("open")) {
+            return getOpen();
+        }
+        if (kl.equals("atr")) {
+            return getAtr();
+        }
+        if (kl.equals("th") || kl.equals("donchianhigh")) {
+            return getTH();
+        }
+        if (kl.equals("tl") || kl.equals("donchianlow")) {
+            return getTL();
+        }
+
+        if (extraFeatures == null) {
+            return null;
+        }
+        // 先尝试原 key（大小写敏感保持CSV表头一致）
+        if (extraFeatures.containsKey(k)) {
+            return extraFeatures.get(k);
+        }
+        // 再尝试忽略大小写匹配
+        for (Map.Entry<String, double[]> e : extraFeatures.entrySet()) {
+            if (e.getKey() != null && e.getKey().trim().equalsIgnoreCase(k)) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
+    public void putExtraSeries(String featureName, double[] series) {
+        if (featureName == null || series == null) {
+            return;
+        }
+        if (this.extraFeatures == null) {
+            // 延迟初始化，避免影响原有对象内存占用
+            this.extraFeatures = new java.util.LinkedHashMap<>();
+        }
+        this.extraFeatures.put(featureName, series);
     }
 
     /**

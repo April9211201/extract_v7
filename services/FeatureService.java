@@ -12,28 +12,30 @@ import java.util.Arrays;
 
 public class FeatureService {
     public OrderFeatures extractFeatures(OrderTimeSeries series,Integer type) {
-        double[] values = series.getValues();
-        switch (type){
-            case 1:
-                values = series.getValues();
-                break;
+        // 保持原有 type=1..6 行为不变，只是把底层取数组逻辑复用到“按名称”版本。
+        String featureName;
+        switch (type) {
+            case 1: featureName = "values"; break;
+            case 2: featureName = "close"; break;
+            case 3: featureName = "open"; break;
+            case 4: featureName = "atr"; break;
+            case 5: featureName = "TH"; break;
+            case 6: featureName = "TL"; break;
+            default: featureName = "values"; break;
+        }
+        return extractFeatures(series, featureName);
+    }
 
-            case 2:
-                values = series.getClose();
-                break;
-
-            case 3:
-                values = series.getOpen();
-                break;
-            case 4:
-                values = series.getAtr();
-                break;
-            case 5:
-                values = series.getTH();
-                break;
-            case 6:
-                values = series.getTL();
-                break;
+    /**
+     * 新增：按指标名提取特征（与旧逻辑完全一致，仅“取哪条序列”改为动态）。
+     * - 当 featureName 对应原6个字段时，取值与旧版一致。
+     * - 当 featureName 为新指标名时，从 OrderTimeSeries.extraFeatures 中取值。
+     */
+    public OrderFeatures extractFeatures(OrderTimeSeries series, String featureName) {
+        double[] values = series.getSeriesByName(featureName);
+        if (values == null) {
+            // 兜底：与旧版 default 行为一致 -> values
+            values = series.getValues();
         }
 
         double[] timestamps = series.getTimestamps();

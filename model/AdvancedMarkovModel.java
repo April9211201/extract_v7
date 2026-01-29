@@ -15,9 +15,12 @@ import java.util.stream.Collectors;
  * 高级马尔可夫模型实现
  * 扩展了原有的三段式马尔可夫模型，增加了更多的分析维度和优化算法
  */
+//private static final boolean VERBOSE = false;
+
 public class AdvancedMarkovModel {
     private List<FinancialDataPoint> dataPoints;
     private List<Segment> segments;
+    //private static final DateTimeFormatter INPUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter INPUT_FORMATTER = DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm:ss");
     private static final DateTimeFormatter OUTPUT_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter ISO_FORMATTER = DateTimeFormatter.ISO_LOCAL_DATE_TIME;

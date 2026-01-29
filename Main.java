@@ -28,8 +28,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-
-
+import java.io.OutputStream;
+import java.io.PrintStream;
+// v6加了进度条，v7我想把速度加快一点点，后续v8改写成可以供python调用的形式
 public class Main {
 
     private static  Map<String, OrderTimeSeries> dtMap ;
@@ -38,7 +39,33 @@ public class Main {
         DataLoader loader = new DataLoader();
         DataLoaderNew loaderNew = new DataLoaderNew();
 
-        List<OrderTimeSeries> allSeries = loaderNew.loadFromCsv("D:/data/高胜率/黄金收益分仓.csv");
+        // ✅ 动态选择参与相似度计算的指标（默认=原版6指标，保证输出一致）
+        // 你可以在这里替换为你自己的指标列表，例如：Arrays.asList("AC","tl","Price_Range","Price_Momentum","macd")
+        //List<String> selectedFeatures = SimilarityService.DEFAULT_SELECTED_FEATURES;//"values", "close", "open", "atr", "th", "tl"
+        //List<String> selectedFeatures = Arrays.asList("AC","tl","Price_Range","Price_Momentum","macd");
+        //List<String> selectedFeatures = Arrays.asList("close","open","th","tl","profit","atr");
+        //List<String> selectedFeatures = Arrays.asList("close", "open", "atr","Stoch_fastD", "AC", "MACD_Divergence", "ATR_Ratio", "Stoch_fastK", "Gator_sma_low", "Bands_percent", "Bands_upper", "MA5", "WPR_fast");
+        //List<String> selectedFeatures = Arrays.asList("BB_Position", "MACD_main", "Price_Momentum", "Support_Resistance");
+        //List<String> selectedFeatures = Arrays.asList("BB_Position", "MACD_main", "Price_Momentum", "Support_Resistance","close");
+        //List<String> selectedFeatures = Arrays.asList("Gator_ema_up");
+        //List<String> selectedFeatures = Arrays.asList("close", "open", "atr", "th", "tl", "WPR", "RVI", "MA50");
+        //List<String> selectedFeatures=Arrays.asList("macd", "DeMarker", "open", "BullsPower", "tl", "atr", "profit", "Envelopes_smma_up", "mfi");
+        //List<String> selectedFeatures=Arrays.asList("macd", "adx", "profit", "close", "mfi");
+        //List<String> selectedFeatures=Arrays.asList("macd", "adx", "atr", "close", "mfi");
+        //List<String> selectedFeatures=Arrays.asList("Stoch_fastD", "Gator_sma_up", "tl","profit","MA200","Custom_MA1");
+        //List<String> selectedFeatures=Arrays.asList("Stoch_fastD", "Gator_sma_up", "tl","profit","MA200","Custom_MA1");
+        //List<String> selectedFeatures=Arrays.asList("Stoch_fastD", "Gator_sma_up", "tl","profit","MA200","Custom_MA1","Pivot_demark");
+        //List<String> selectedFeatures=Arrays.asList("MA200", "Pivot_demark", "Gator_smma_low", "profit", "Forco_lwma", "Bands_lower", "AD", "Price_channel_low", "atr_pct", "tl", "Price_channel_high", "BB_Position", "th", "close");
+        //List<String> selectedFeatures=Arrays.asList("MA200", "Gator_smma_low", "profit", "Forco_lwma", "Bands_lower", "AD", "Price_channel_low", "atr_pct", "tl", "Price_channel_high", "BB_Position", "th", "close");
+        //List<String> selectedFeatures=Arrays.asList("MA200", "Gator_smma_low", "profit", "Forco_lwma", "Bands_lower", "AD", "Price_channel_low", "atr_pct", "tl", "Price_channel_high", "BB_Pos", "th", "close");
+        List<String> selectedFeatures=Arrays.asList("MA200", "Pivot_demark", "Gator_smma_low", "profit", "Forco_lwma", "Bands_lower", "AD", "Price_channel_low", "atr_pct", "tl", "Price_channel_high", "BB_Pos", "th", "close");
+        // ✅ 单一路径：仅基于 selectedFeatures 读取/校验所需列；
+        // ✅ 单一路径：仅基于 selectedFeatures 读取/校验所需列；
+        // 传原 6 指标时可用于回归验证（输出与旧版一致），传任意子集时则只用这些列计算相似度。
+        //String csvPath = "/data/april/平仓优化/黄金收益分仓_完整指标_扩充_v2.csv";
+        String csvPath = "/data/april/data/黄金收益_最新_filtered_v1.csv";
+        //String csvPath = "/data/april/data/黄金收益_10年_filtered_v1.csv";
+        List<OrderTimeSeries> allSeries = loaderNew.loadFromCsvSelected(csvPath, selectedFeatures);
         //List<OrderTimeSeries> allSeries = loaderNew.loadFromCsv("D:/data/高胜率/镑日分仓收益.csv");
 
 
@@ -46,6 +73,7 @@ public class Main {
 
         //数据比例
         double testRatio = new Double(0.8);
+
         Map<String, OrderTimeSeries> enhancedDict = new HashMap<>();//原始长度数据
         Map<String, OrderTimeSeries> enhancedDictLength = new HashMap<>();//截取后的长度
         for(OrderTimeSeries orderTimeSeries:allSeries){
@@ -55,12 +83,6 @@ public class Main {
                 OrderTimeSeries lengthOrder = new OrderTimeSeries();
                 double[] values = orderTimeSeries.getValues();
                 double[] timestamps = orderTimeSeries.getTimestamps();
-
-                double[] close = orderTimeSeries.getClose();//2.添加因子步骤  new 属性
-                double[] open = orderTimeSeries.getOpen();
-                double[] atr = orderTimeSeries.getAtr();
-                double[] th = orderTimeSeries.getTH();
-                double[] tl = orderTimeSeries.getTL();
                 String[] valueTime = orderTimeSeries.getValueTime();
 
                 int endIndex = (int)(values.length * 0.8);     // 计算80%位置
@@ -68,11 +90,33 @@ public class Main {
                 lengthOrder.setTimestamps(Arrays.copyOfRange(timestamps, 0, endIndex));
                 lengthOrder.setOrderId(orderTimeSeries.getOrderId());
 
-                lengthOrder.setClose(Arrays.copyOfRange(close, 0, endIndex));//3.添加因子步骤 属性注入
-                lengthOrder.setOpen(Arrays.copyOfRange(open, 0, endIndex));
-                lengthOrder.setAtr(Arrays.copyOfRange(atr, 0, endIndex));
-                lengthOrder.setTH(Arrays.copyOfRange(th, 0, endIndex));
-                lengthOrder.setTL(Arrays.copyOfRange(tl, 0, endIndex));
+                // ✅ 仅截取 selectedFeatures 中指定的指标（其余指标不参与后续相似度计算）
+                for (String f : selectedFeatures) {
+                    double[] series = orderTimeSeries.getSeriesByName(f);
+                    if (series == null) {
+                        continue;
+                    }
+                    double[] cut = Arrays.copyOfRange(series, 0, endIndex);
+                    String kl = f == null ? "" : f.trim().toLowerCase();
+                    // 原6字段：必须写入对应属性，否则 getSeriesByName("close") 会优先走 getClose()
+                    if (kl.equals("close")) {
+                        lengthOrder.setClose(cut);
+                    } else if (kl.equals("open")) {
+                        lengthOrder.setOpen(cut);
+                    } else if (kl.equals("atr")) {
+                        lengthOrder.setAtr(cut);
+                    } else if (kl.equals("th") || kl.equals("donchianhigh")) {
+                        lengthOrder.setTH(cut);
+                    } else if (kl.equals("tl") || kl.equals("donchianlow")) {
+                        lengthOrder.setTL(cut);
+                    } else if (kl.equals("values") || kl.equals("profit") || kl.equals("收益")) {
+                        // values/profit 已经用 setValues 截取过，这里无需重复
+                    } else {
+                        // 新指标：放入 extraFeatures
+                        lengthOrder.putExtraSeries(f, cut);
+                    }
+                }
+
                 lengthOrder.setValueTime(Arrays.copyOfRange(valueTime, 0, endIndex));
                 enhancedDictLength.put(orderTimeSeries.getOrderId(),lengthOrder);
             }
@@ -81,6 +125,7 @@ public class Main {
 
         // 2. 初始化服务
         SimilarityService service = new SimilarityService(4);
+        service.setSelectedFeatures(selectedFeatures);
 
         dtMap = enhancedDict;
 
@@ -88,7 +133,28 @@ public class Main {
         //List<DecisionResult> results = service.batchTestAllOrders(enhancedDict,enhancedDictLength, testRatio, 3000);//7260
         //List<DecisionResult> results = service.batchTestAllOrdersMHT(enhancedDict,enhancedDictLength, testRatio, 3000);//10030
         //List<DecisionResult> results = service.batchTestAllOrdersDTW(enhancedDict,enhancedDictLength, testRatio, 3000);7798
-        List<DecisionResult> results = service.batchTestAllOrdersPC(enhancedDict,enhancedDictLength, testRatio, 3000);//9077
+
+        // ...
+        
+        PrintStream oldOut = System.out;
+        List<DecisionResult> results;
+        try {
+            // 静音：吞掉 SimilarityService 里所有 System.out.println
+            System.setOut(new PrintStream(OutputStream.nullOutputStream()));
+            results = service.batchTestAllOrdersPC(enhancedDict, enhancedDictLength, testRatio, 10000);
+        } finally {
+            // 恢复输出
+            System.setOut(oldOut);
+        }
+        /* 
+       List<DecisionResult> results =
+        service.batchTestAllOrdersPC(
+                enhancedDict, enhancedDictLength, testRatio, 10000
+        );
+        */
+        // 这里开始再输出你要的“测试汇总”
+        printSummary(results);
+
         //  皮尔逊 黄金（0.63）8164   切比雪夫距离 磅日 0.51 445   曼哈顿距离  欧美 0.55 1399
         //updateDecisions(results,results1);
 
@@ -149,16 +215,56 @@ public class Main {
             }
 
         }
+        // ===== 新增统计：true_need_aux_count / recall / baseline / oracle / uplift =====
+        int trueNeedAuxCount = 0;
+        double baselineTotal = 0.0;
+        double oracleTotal = 0.0;
+
+        for (DecisionResult r : results) {
+            double t1 = r.getTime1Value();
+            double t2 = r.getTime2Value();
+
+            // 真正需要辅助：t2 <= t1
+            if (t2 <= t1) trueNeedAuxCount++;
+
+            // baseline：全持有到最后
+            baselineTotal += t2;
+
+            // oracle：按决策 close->t1 / hold->t2
+            if ("close".equals(r.getDecision())) {
+                oracleTotal += t1;
+            } else {
+                oracleTotal += t2;
+            }
+        }
+
+        double uplift = oracleTotal - baselineTotal;
+        double upliftPct = (baselineTotal != 0.0) ? (uplift / baselineTotal) : 0.0;
+
+        // 召回率：TP / 真正需要辅助
+        double auxRecall = (trueNeedAuxCount > 0) ? ((double) closeCounts / (double) trueNeedAuxCount) : 0.0;
+
 
         System.out.println("\n========== 测试汇总 ==========");
         System.out.printf("测试订单数: %d\n", results.size());
 
-        System.out.println("辅助订单总量"+closeCount);
-        System.out.println("辅助正确量"+closeCounts);
-        System.out.println("辅助正确率:"+(double) closeCounts/closeCount);
-        System.out.println("不辅助订单金额"+yb);
-        System.out.println("辅助订单金额"+yb1);
-        System.out.println("理想目标辅助订单金额"+yb2);
+        System.out.println("辅助订单总量:" + closeCount);
+        System.out.println("辅助正确量:" + closeCounts);
+        System.out.println("辅助正确率(精确率):" + ((closeCount > 0) ? ((double) closeCounts / closeCount) : 0.0));
+
+        System.out.println("真正需要辅助订单数:" + trueNeedAuxCount);
+        System.out.println("辅助订单识别正确率(召回率):" + auxRecall);
+
+        System.out.println("不辅助订单金额:" + yb);
+        System.out.println("辅助订单金额:" + yb1);
+        System.out.println("理想目标辅助订单金额:" + yb2);
+
+        System.out.println("\n========== 额外汇总 ==========");
+        System.out.println("baseline_total(全持有到最后): " + baselineTotal);
+        System.out.println("oracle_total(按close用t1/hold用t2): " + oracleTotal);
+        System.out.println("uplift(提升额): " + uplift);
+        System.out.println("uplift_pct(提升比例): " + upliftPct);
+
         //WriteOrder w  = new WriteOrder();
        // w.updateData(updateData);
 

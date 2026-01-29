@@ -8,6 +8,57 @@ import java.util.stream.Collectors;
 public class PearsonCorrelationCalculator {
 
     /**
+     * 新增：按指标名计算部分皮尔逊相关系数（与 computePartial 逻辑一致，只是数据来源改为动态指标）。
+     * - 当 featureName 对应原 6 个字段时，取值与旧版 type=1..6 一致。
+     * - 当 featureName 为新指标名时，从 OrderTimeSeries.extraFeatures 中取值。
+     */
+    public static double computePartialByName(OrderTimeSeries s1, OrderTimeSeries s2, double ratio, String featureName) {
+        double[] a1 = s1 != null ? s1.getSeriesByName(featureName) : null;
+        double[] a2 = s2 != null ? s2.getSeriesByName(featureName) : null;
+
+        if (a1 == null || a2 == null) {
+            // 与旧版 default 行为一致：回退到 values
+            return computePartial(s1, s2, ratio, 1);
+        }
+
+        int split1 = (int) Math.round(a1.length * ratio);
+        int split2 = (int) Math.round(a2.length * ratio);
+
+        split1 = Math.max(1, split1);
+        split2 = Math.max(1, split2);
+
+        int len = Math.min(split1, split2);
+        len = Math.min(len, Math.min(a1.length, a2.length));
+        if (len <= 1) {
+            return 0.0;
+        }
+
+        double mean1 = 0.0;
+        double mean2 = 0.0;
+        for (int i = 0; i < len; i++) {
+            mean1 += a1[i];
+            mean2 += a2[i];
+        }
+        mean1 /= len;
+        mean2 /= len;
+
+        double numerator = 0.0;
+        double denom1 = 0.0;
+        double denom2 = 0.0;
+        for (int i = 0; i < len; i++) {
+            double x = a1[i] - mean1;
+            double y = a2[i] - mean2;
+            numerator += x * y;
+            denom1 += x * x;
+            denom2 += y * y;
+        }
+        if (denom1 == 0.0 || denom2 == 0.0) {
+            return 0.0;
+        }
+        return numerator / (Math.sqrt(denom1) * Math.sqrt(denom2));
+    }
+
+    /**
      * 计算两个OrderTimeSeries的完整皮尔逊相关系数
      * @param s1 第一个时间序列
      * @param s2 第二个时间序列

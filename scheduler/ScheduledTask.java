@@ -68,12 +68,12 @@ public class ScheduledTask {
                 System.out.println("目标订单数量不对");
                 return;
             }
-            /*if(targetIdsSet.contains(newOrders.get(0).getOrderId()+tar)){
+            if(targetIdsSet.contains(newOrders.get(0).getOrderId()+tar)){
                 System.out.println("已经预测过此订单"+newOrders.get(0).getOrderId());
                 return;
-            }*/
+            }
             for (OrderTimeSeries orderTimeSeries :newOrders ){
-                if(orderTimeSeries.getValueTime().length < 40){
+                if(orderTimeSeries.getValueTime().length < 79){
                     System.out.println("目标订单持仓时间不足");
                     return;
                 }

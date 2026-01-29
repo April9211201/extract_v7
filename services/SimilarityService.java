@@ -27,6 +27,16 @@ import java.util.concurrent.*;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import me.tongfei.progressbar.ProgressBar;
+import me.tongfei.progressbar.ProgressBarBuilder;
+import me.tongfei.progressbar.ProgressBarStyle;
+import me.tongfei.progressbar.ProgressBarConsumer;
+import me.tongfei.progressbar.ConsoleProgressBarConsumer;
+
+import me.tongfei.progressbar.ProgressBarStyle;
+
+
+
 
 
 public class SimilarityService {
@@ -34,6 +44,86 @@ public class SimilarityService {
     private final FeatureService featureService;
     private final StandardScaler scaler;
     private final markovClient markovClient;
+    private static final boolean VERBOSE = false;
+    /**
+     * ✅ 动态指标选择（核心需求）：
+     * - 当 selectedFeatures = DEFAULT_SELECTED_FEATURES 时，输出应与原版完全一致。
+     * - 当传入其他指标名时，只基于这些指标寻找最相似订单（其余指标不参与相似度计算）。
+     *
+     * 说明：
+     *  - 指标名大小写不敏感；
+     *  - values/profit/收益 视为同一个指标；th/donchianhigh，tl/donchianlow 同理。
+     */
+    public static final List<String> DEFAULT_SELECTED_FEATURES = Arrays.asList(
+            "values", "close", "open", "atr", "th", "tl"
+    );
+
+    @Getter
+    private List<String> selectedFeatures = DEFAULT_SELECTED_FEATURES;
+
+    public void setSelectedFeatures(List<String> selectedFeatures) {
+        if (selectedFeatures == null || selectedFeatures.isEmpty()) {
+            this.selectedFeatures = DEFAULT_SELECTED_FEATURES;
+        } else {
+            this.selectedFeatures = selectedFeatures;
+        }
+    }
+
+    private final Map<String, double[]> targetFeatureCache = new HashMap<>();
+        // ===========================
+    // ✅ Route B: 预计算 ref orders 的特征向量缓存
+    // key1: orderId
+    // key2: featureName
+    // value: convertToArray(OrderFeatures)
+    // ===========================
+    private final Map<String, Map<String, double[]>> refFeatureVecCache = new HashMap<>();
+
+    /**
+     * Route B：对一批 refIds 一次性预计算 features -> double[] 并缓存
+     * 注意：refMap 里必须能拿到这些 id 对应的 OrderTimeSeries
+     */
+    private Map<String, Map<String, double[]>> precomputeRefFeatureVectors(
+            Map<String, OrderTimeSeries> refMap,
+            List<String> refIds,
+            List<String> feats
+    ) {
+        Map<String, Map<String, double[]>> cache = new HashMap<>(refIds.size() * 2);
+
+        for (String id : refIds) {
+            OrderTimeSeries ots = refMap.get(id);
+            if (ots == null) continue;
+
+            Map<String, double[]> per = new HashMap<>(feats.size() * 2);
+            for (String f : feats) {
+                // 特征提取逻辑不变，只是提前做
+                OrderFeatures of = featureService.extractFeatures(ots, f);
+                per.put(f, convertToArray(of));
+            }
+            cache.put(id, per);
+        }
+        return cache;
+    }
+
+    /** 取缓存，没有就 fallback 计算一次并写回缓存（防止缺单/未来外部 target） */
+    private double[] getOrBuildFeatureVec(
+            Map<String, OrderTimeSeries> dict,
+            Map<String, Map<String, double[]>> cache,
+            String orderId,
+            String featureName
+    ) {
+        Map<String, double[]> per = cache.get(orderId);
+        if (per != null) {
+            double[] v = per.get(featureName);
+            if (v != null) return v;
+        }
+
+        OrderTimeSeries ots = dict.get(orderId);
+        if (ots == null) return null;
+
+        double[] v = convertToArray(featureService.extractFeatures(ots, featureName));
+        cache.computeIfAbsent(orderId, k -> new HashMap<>()).put(featureName, v);
+        return v;
+    }
 
     // 实际Spring Boot应用中通过依赖注入
     RestTemplate restTemplate = new RestTemplate();
@@ -293,118 +383,274 @@ public class SimilarityService {
     }
     private DecisionResult evaluateOrderPC(
             String targetOrderId,
-            Map<String, OrderTimeSeries> enhancedDict,Map<String, OrderTimeSeries> enhancedDictLength,
+            Map<String, OrderTimeSeries> enhancedDict,
+            Map<String, OrderTimeSeries> enhancedDictLength,
             List<String> orderIds,
-            double testRatio) throws IOException {
+            double testRatio,
+            List<String> feats,
+            Map<String, Map<String, double[]>> featureVecCache
+    ) throws IOException {
 
         OrderTimeSeries target = enhancedDictLength.get(targetOrderId);
         if (target == null) {
-            //throw new  RuntimeException("空值id=="+targetOrderId);
             return null;
         }
-        List<OrderFeatures> features = new ArrayList<>(); // 1. 提取特征(收益)
-        List<OrderFeatures> featuresClose = new ArrayList<>(); //1-1 提取特征(close)
-        List<OrderFeatures> featuresOpen = new ArrayList<>(); //1-1 提取特征(close)
-        List<OrderFeatures> featuresAtr = new ArrayList<>(); //1-1 提取特征(close)
-        List<OrderFeatures> featuresTH = new ArrayList<>(); //1-1 提取特征(close)
-        List<OrderFeatures> featuresTL = new ArrayList<>(); //1-1 提取特征(close)
-        for(String id : orderIds){
-            OrderTimeSeries orderTimeSeries = enhancedDictLength.get(id);
-            OrderFeatures time = featureService.extractFeatures(orderTimeSeries, 1);
-            features.add(time);
-            OrderFeatures close = featureService.extractFeatures(orderTimeSeries, 2);
-            featuresClose.add(close);
-            OrderFeatures open = featureService.extractFeatures(orderTimeSeries, 3);
-            featuresOpen.add(open);
-            OrderFeatures atr = featureService.extractFeatures(orderTimeSeries, 4);
-            featuresAtr.add(atr);
-            OrderFeatures th = featureService.extractFeatures(orderTimeSeries, 5);
-            featuresTH.add(th);
-            OrderFeatures tl = featureService.extractFeatures(orderTimeSeries, 6);
-            featuresTL.add(tl);
+
+        if (feats == null || feats.isEmpty()) {
+            feats = DEFAULT_SELECTED_FEATURES;
         }
 
-
-        // 2. 标准化特征（收益）
-        double[][] featureMatrix = features.stream()
-                .map(this::convertToArray)
-                .toArray(double[][]::new);
-        double[][] scaledFeatures = scaler.standardize(featureMatrix);
-
-        // 2-1. 标准化特征（收益） 5.添加因子步骤 标准化
-        double[][] featureMatrixClose = featuresClose.stream()
-                .map(this::convertToArray)
-                .toArray(double[][]::new);
-        double[][] scaledFeaturesClose = scaler.preprocessClosePrices(featureMatrixClose);
-
-        // 2-1. 标准化特征（收益）
-        double[][] featureMatrixOpen = featuresOpen.stream()
-                .map(this::convertToArray)
-                .toArray(double[][]::new);
-        double[][] scaledFeaturesOpen = scaler.preprocessClosePrices(featureMatrixOpen);
-
-        // 2-1. 标准化特征（收益）
-        double[][] featureMatrixAtr = featuresAtr.stream()
-                .map(this::convertToArray)
-                .toArray(double[][]::new);
-        double[][] scaledFeaturesAtr = scaler.preprocessClosePrices(featureMatrixAtr);
-
-        // 2-1. 标准化特征（收益）
-        double[][] featureMatrixTH = featuresTH.stream()
-                .map(this::convertToArray)
-                .toArray(double[][]::new);
-        double[][] scaledFeaturesTH = scaler.preprocessClosePrices(featureMatrixTH);
-
-        // 2-1. 标准化特征（收益）
-        double[][] featureMatrixTL = featuresTL.stream()
-                .map(this::convertToArray)
-                .toArray(double[][]::new);
-        double[][] scaledFeaturesTL = scaler.preprocessClosePrices(featureMatrixTL);
-
-
-
-        // 3. 计算相似度(收益)
-        double[] mhtDistances = computePCDistances(target, enhancedDictLength, orderIds, testRatio,1);
-        // 3.1 计算相似度(close)6.添加因子步骤 计算相似度
-        double[] mhtDistancesClose = computePCDistances(target, enhancedDictLength, orderIds, testRatio,2);
-
-        double[] mhtDistancesOpen = computePCDistances(target, enhancedDictLength, orderIds, testRatio,3);
-
-        double[] mhtDistancesAtr = computePCDistances(target, enhancedDictLength, orderIds, testRatio,4);
-
-        double[] mhtDistancesTH = computePCDistances(target, enhancedDictLength, orderIds, testRatio,5);
-
-        double[] mhtDistancesTL = computePCDistances(target, enhancedDictLength, orderIds, testRatio,6);
-
-
-
-        double[][] cosineSim = new CosineSimilarity().compute(scaledFeatures);
-        double[][] cosineSimClose = new CosineSimilarity().compute(scaledFeaturesClose);
-        double[][] cosineSimOpen = new CosineSimilarity().compute(scaledFeaturesOpen);
-        double[][] cosineSimAtr = new CosineSimilarity().compute(scaledFeaturesAtr);
-        double[][] cosineSimTH = new CosineSimilarity().compute(scaledFeaturesTH);
-        double[][] cosineSimTL = new CosineSimilarity().compute(scaledFeaturesTL);
-
-
-
-        // 4. 查找相似订单
+        // targetIdx 只算一次（避免每个 feature 都 indexOf 一次）
         int targetIdx = orderIds.indexOf(targetOrderId);
-        List<SimilarOrder> similarOrders = findSimilarOrders(
+        if (targetIdx < 0) {
+            // 现在你的 batchTestAllOrdersPC 是“target 一定来自 ref池”，所以正常不会发生
+            // 未来你外部指定 target 才会遇到
+            return null;
+        }
+
+        // ✅ 动态指标：ref 特征向量从 cache 取；target 也从 cache 取（当前 target 属于 ref池）
+        List<double[]> distancesByFeature = new ArrayList<>();
+        List<double[]> cosineRowByFeature = new ArrayList<>();
+
+        CosineSimilarity cosSimCalc = new CosineSimilarity();
+
+        for (String f : feats) {
+            // 1) 组装 featureMatrix：不再 extractFeatures()，改为 cache 取
+            double[][] fm = new double[orderIds.size()][];
+            for (int i = 0; i < orderIds.size(); i++) {
+                String id = orderIds.get(i);
+
+                double[] vec = getOrBuildFeatureVec(enhancedDictLength, featureVecCache, id, f);
+                if (vec == null) {
+                    // 理论上不应发生，除非 dict 缺数据
+                    vec = new double[20]; // 兜底：防 NPE
+                }
+                fm[i] = vec;
+            }
+
+            // 2) 标准化逻辑保持一致：values/profit 走 standardize，其余走 preprocessClosePrices
+            double[][] scaled;
+            if (isValuesFeature(f)) {
+                scaled = scaler.standardize(fm);
+            } else {
+                scaled = scaler.preprocessClosePrices(fm);
+            }
+
+            // 3) Pearson（PC）相似度：保持你原来的计算方式
+            distancesByFeature.add(
+                    computePCDistancesByName(target, enhancedDictLength, orderIds, testRatio, f)
+            );
+
+            // 4) ✅ Cosine：只算 target 对所有 ref 的一行（不要 NxN 全矩阵）
+            double[] cosRow = cosSimCalc.computeVectorToMatrix(scaled[targetIdx], scaled);
+            cosineRowByFeature.add(cosRow);
+        }
+
+        // 5) 查找相似订单（保持原流程）
+        List<SimilarOrder> similarOrders = findSimilarOrdersSelected(
                 targetIdx,
                 orderIds,
-                mhtDistances,
-                cosineSim[targetIdx],
-                11,mhtDistancesClose,
-                cosineSimClose[targetIdx],
-                mhtDistancesOpen,
-                cosineSimOpen[targetIdx],
-                mhtDistancesAtr,
-                cosineSimAtr[targetIdx],mhtDistancesTH,
-                cosineSimTH[targetIdx],mhtDistancesTL,cosineSimTL[targetIdx]
+                feats,
+                distancesByFeature,
+                cosineRowByFeature,
+                11
         );
 
-        // 5. 评估决策
         return evaluateDecision(targetOrderId, enhancedDict, similarOrders);
+    }
+
+
+    // =========================
+    // ✅ 动态指标选择：辅助方法（不改变原算法，仅把“写死6指标”改为“按名称循环”）
+    // =========================
+
+    private boolean isValuesFeature(String featureName) {
+        if (featureName == null) {
+            return false;
+        }
+        String kl = featureName.trim().toLowerCase();
+        return kl.equals("values") || kl.equals("profit") || kl.equals("收益");
+    }
+
+    /**
+     * 与原 computePCDistances 完全一致：
+     * - 如果是原 6 指标 -> 走 type=1..6 的老实现（保证输出一致）
+     * - 其他新指标 -> 走 PearsonCorrelationCalculator.computePartialByName
+     */
+    private double[] computePCDistancesByName(
+            OrderTimeSeries target,
+            Map<String, OrderTimeSeries> enhancedDict,
+            List<String> orderIds,
+            double testRatio,
+            String featureName) {
+
+        Integer type = featureNameToLegacyType(featureName);
+        if (type != null) {
+            return computePCDistances(target, enhancedDict, orderIds, testRatio, type);
+        }
+
+        List<Callable<Double>> tasks = new ArrayList<>();
+        for (String otherId : orderIds) {
+            tasks.add(() -> {
+                if (otherId.equals(target.getOrderId())) {
+                    return 1.0; // 自身相似度
+                }
+                OrderTimeSeries other = enhancedDict.get(otherId);
+                if (other == null) {
+                    return 0.0;
+                }
+                // 与原 computePCDistances 一致：使用 computePartial + *0.1
+                double corr = PearsonCorrelationCalculator.computePartialByName(target, other, testRatio, featureName);
+                return corr * 0.1;
+            });
+        }
+
+        try {
+            List<Future<Double>> futures = executor.invokeAll(tasks);
+            double[] distances = new double[orderIds.size()];
+            for (int i = 0; i < futures.size(); i++) {
+                distances[i] = futures.get(i).get();
+            }
+            System.out.println(distances);
+            return distances;
+        } catch (InterruptedException | ExecutionException e) {
+            throw new RuntimeException("皮尔逊距离计算失败", e);
+        }
+    }
+
+    /**
+     * 将指标名映射回原版 type=1..6（用于保证“传原6指标 => 输出完全一致”）。
+     */
+    private Integer featureNameToLegacyType(String featureName) {
+        if (featureName == null) {
+            return null;
+        }
+        String kl = featureName.trim().toLowerCase();
+        if (kl.equals("values") || kl.equals("profit") || kl.equals("收益")) {
+            return 1;
+        }
+        if (kl.equals("close")) {
+            return 2;
+        }
+        if (kl.equals("open")) {
+            return 3;
+        }
+        if (kl.equals("atr")) {
+            return 4;
+        }
+        if (kl.equals("th") || kl.equals("donchianhigh")) {
+            return 5;
+        }
+        if (kl.equals("tl") || kl.equals("donchianlow")) {
+            return 6;
+        }
+        return null;
+    }
+
+    /**
+     * 动态版相似订单筛选：整体流程保持与 findSimilarOrders 一致
+     * （softmax -> collect -> findAndRankDuplicateOrders -> 每个订单取 top1 汇总）。
+     *
+     * 关键：为了保证“传原6指标 => 输出与原版一致”，这里保留原版的“收集列表选择规则”：
+     * - values/profit：不参与最终 duplicate ranking（原版 collect1/3 未使用）
+     * - close: 只用 Pearson(collect2)，不使用 cosine(collect4)
+     * - tl: 只用 Pearson(collect11)，不使用 cosine(collect12)
+     * - 其他指标：Pearson + cosine 都使用
+     */
+    private List<SimilarOrder> findSimilarOrdersSelected(
+            int targetIdx,
+            List<String> orderIds,
+            List<String> feats,
+            List<double[]> distancesByFeature,
+            List<double[]> cosineRowByFeature,
+            int topN) {
+
+        // 兜底
+        if (feats == null || feats.isEmpty() || distancesByFeature == null || cosineRowByFeature == null) {
+            return Collections.emptyList();
+        }
+        int n = feats.size();
+        if (distancesByFeature.size() != n || cosineRowByFeature.size() != n) {
+            return Collections.emptyList();
+        }
+
+        // 注意：与原版一致，collect() 中填充 SimilarOrder.dtwDistance/cosineSim 用的都是“第一组”的数组
+        double[] baseDistances = distancesByFeature.get(0);
+        double[] baseCosine = cosineRowByFeature.get(0);
+
+        List<List<SimilarOrder>> selectedLists = new ArrayList<>();
+
+        for (int fi = 0; fi < n; fi++) {
+            String f = feats.get(fi);
+            double[] dist = distancesByFeature.get(fi);
+            double[] cosRow = cosineRowByFeature.get(fi);
+
+            // 1/(1+x) 变换与原版一致
+            double[] dtwSim = new double[dist.length];
+            double[] cosSim = new double[cosRow.length];
+            for (int i = 0; i < dist.length; i++) {
+                dtwSim[i] = 1.0 / (1.0 + dist[i]);
+            }
+            for (int i = 0; i < cosRow.length; i++) {
+                cosSim[i] = 1.0 / (1.0 + cosRow[i]);
+            }
+
+            // softmax（与原版一致：使用同一个 calculateSoftmax 实现）
+            double[] wDtw = calculateSoftmax(dtwSim);
+            double[] wCos = calculateSoftmax(cosSim);
+
+            // collect（与原版一致：softmaxWeights + targetIdx + topN + dtwDistances/cosineSim）
+            // 注意：SimilarOrder 里记录的 dtwDistance/cosineSim 与原版保持一致，使用 baseDistances/baseCosine。
+            List<SimilarOrder> listDtw = collect(wDtw, targetIdx, topN, orderIds, baseDistances, baseCosine);
+            List<SimilarOrder> listCos = collect(wCos, targetIdx, topN, orderIds, baseDistances, baseCosine);
+
+            // 决定哪些 list 参与最终 duplicate ranking
+            if (!isValuesFeature(f)) {
+                if (shouldUseDtwForFeature(f)) {
+                    selectedLists.add(listDtw);
+                }
+                if (shouldUseCosForFeature(f)) {
+                    selectedLists.add(listCos);
+                }
+            }
+        }
+
+        // 等价于原版：findAndRankDuplicateOrders(collect2, collect5, collect6, collect7, collect8, collect9, collect10, collect11)
+        @SuppressWarnings("unchecked")
+        List<SimilarOrder>[] selectedArr = selectedLists.toArray(new List[0]);
+        Map<String, List<SimilarOrder>> r = findAndRankDuplicateOrders(selectedArr);
+
+        List<SimilarOrder> r1 = new ArrayList<>();
+        for (String key : r.keySet()) {
+            List<SimilarOrder> l = r.get(key);
+            if (l != null && !l.isEmpty()) {
+                r1.add(l.get(0));
+                if (r1.size() >= 6) {
+                    break;
+                }
+            }
+        }
+        return r1;
+    }
+
+    private boolean shouldUseDtwForFeature(String featureName) {
+        // 原版：close/open/atr/th/tl 都用 dtwSim（values 不用）
+        return true;
+    }
+
+    private boolean shouldUseCosForFeature(String featureName) {
+        if (featureName == null) {
+            return true;
+        }
+        String kl = featureName.trim().toLowerCase();
+        // 原版：close 不用 cosine；tl 不用 cosine
+        if (kl.equals("close")) {
+            return false;
+        }
+        if (kl.equals("tl") || kl.equals("donchianlow")) {
+            return false;
+        }
+        return true;
     }
 
 
@@ -1061,7 +1307,7 @@ public class SimilarityService {
         executor.shutdown();
     }
 
-    public List<DecisionResult> batchTestAllOrders(
+     public List<DecisionResult> batchTestAllOrders(
             Map<String, OrderTimeSeries> enhancedDict, Map<String, OrderTimeSeries> enhancedDictLength,
             double testRatio,
             int limit) {
@@ -1082,36 +1328,52 @@ public class SimilarityService {
                     }
 
                 }
-
-
-
         }
+        List<String> upIds = new ArrayList<>(upMap.keySet());
+        List<String> downIds = new ArrayList<>(downMap.keySet());
+        int total = Math.min(limit, orderIds.size());
+        List<DecisionResult> results = new ArrayList<>(total);
 
-        return orderIds.stream()
-                .limit(limit)
-                .map(orderId -> {
-                    int a = -1;
-                    if(upMap.containsKey(orderId)){a=1;}
-                    List<String> upIds = new ArrayList<>(upMap.keySet());
-                    List<String> downIds = new ArrayList<>(downMap.keySet());
-                    DecisionResult result = null;
-                    DecisionResult result1 = null;
-                    try {
-                        result = evaluateOrder(orderId,enhancedDict,a==1?upMap:downMap /*a==1?upMap:downMap*/, a==1?upIds:downIds/*a==1?upIds:downIds*/, testRatio);
 
-                    } catch (IOException e) {
-                        e.printStackTrace();
-                    }
-                    if (result != null) {
-                        // 打印每笔订单明细
-                        printOrderEvaluationDetails(orderId, enhancedDict, result, testRatio);
-                        result.printDetailedReport();
-                    }
-                    return result;
-                })
-                .filter(Objects::nonNull)
-                .collect(Collectors.toList());
-    }
+        ProgressBarConsumer consumer = new ConsoleProgressBarConsumer(System.err);
+
+        try (
+            ProgressBar pb = new ProgressBarBuilder()
+                .setTaskName("PC Similarity")
+                .setInitialMax(total)
+                .setStyle(ProgressBarStyle.ASCII)
+                .setConsumer(consumer)   // ⭐关键：走 stderr
+                .build()
+        ) {
+
+
+            for (int i = 0; i < total; i++) {
+                String orderId = orderIds.get(i);
+
+                int a = upMap.containsKey(orderId) ? 1 : -1;
+
+                DecisionResult r = null;
+                try {
+                    r = evaluateOrder(
+                            orderId,
+                            enhancedDict,
+                            a == 1 ? upMap : downMap,
+                            a == 1 ? upIds : downIds,
+                            testRatio
+                    );
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+
+                if (r != null) {
+                    results.add(r);
+                }
+
+                pb.step();
+            }
+        }
+        return results;}
+
     public List<DecisionResult> batchTestAllOrdersMHT(
             Map<String, OrderTimeSeries> enhancedDict, Map<String, OrderTimeSeries> enhancedDictLength,
             double testRatio,
@@ -1164,56 +1426,81 @@ public class SimilarityService {
                 .collect(Collectors.toList());
     }
     public List<DecisionResult> batchTestAllOrdersPC(
-            Map<String, OrderTimeSeries> enhancedDict, Map<String, OrderTimeSeries> enhancedDictLength,
-            double testRatio,
-            int limit) {
+        Map<String, OrderTimeSeries> enhancedDict,
+        Map<String, OrderTimeSeries> enhancedDictLength,
+        double testRatio,
+        int limit) {
 
-        List<String> orderIds = new ArrayList<>(enhancedDictLength.keySet());
+    // 1️⃣ orderIds
+    List<String> orderIds = new ArrayList<>(enhancedDictLength.keySet());
+    // ✅ 选定这次要用的特征列表
+    List<String> feats = (this.selectedFeatures == null || this.selectedFeatures.isEmpty())
+            ? DEFAULT_SELECTED_FEATURES
+            : this.selectedFeatures;
 
-        Map<String, OrderTimeSeries> upMap = new HashMap<>();
-        Map<String, OrderTimeSeries> downMap = new HashMap<>();
-        for(String key:enhancedDictLength.keySet()){
+    int total = Math.min(limit, orderIds.size());
 
+    // 2️⃣ 分方向
+    Map<String, OrderTimeSeries> upMap = new HashMap<>();
+    Map<String, OrderTimeSeries> downMap = new HashMap<>();
 
-            OrderTimeSeries orderTimeSeries = enhancedDictLength.get(key);
-            double[] values = orderTimeSeries.getValues();
-            if(values.length>1){
-                if( values[values.length-1] >=0.00){
-                    upMap.put(key,orderTimeSeries);
-                }else {
-                    downMap.put(key,orderTimeSeries);
+    for (Map.Entry<String, OrderTimeSeries> e : enhancedDictLength.entrySet()) {
+        OrderTimeSeries ots = e.getValue();
+        double[] values = ots.getValues();
+        if (values != null && values.length > 1) {
+            if (values[values.length - 1] >= 0.0) {
+                upMap.put(e.getKey(), ots);
+            } else {
+                downMap.put(e.getKey(), ots);
+            }
+        }
+    }
+
+    // 3️⃣ 一次性准备 id 列表（⭐ 关键修复点）
+    List<String> upIds = new ArrayList<>(upMap.keySet());
+    List<String> downIds = new ArrayList<>(downMap.keySet());
+    // ✅ Route B：ref orders 特征一次性预计算（分 up/down 两个池，与你传参一致）
+    Map<String, Map<String, double[]>> upFeatCache = precomputeRefFeatureVectors(upMap, upIds, feats);
+    Map<String, Map<String, double[]>> downFeatCache = precomputeRefFeatureVectors(downMap, downIds, feats);
+
+    List<DecisionResult> results = new ArrayList<>(total);
+
+    // 4️⃣ progressbar（老接口，最稳）
+    try (ProgressBar pb = new ProgressBar("PC Similarity", total)) {
+
+        for (int i = 0; i < total; i++) {
+            String orderId = orderIds.get(i);
+            boolean isUp = upMap.containsKey(orderId);
+
+            try {
+                DecisionResult r = evaluateOrderPC(
+                        orderId,
+                        enhancedDict,
+                        isUp ? upMap : downMap,
+                        isUp ? upIds : downIds,
+                        testRatio,
+                        feats,
+                        isUp ? upFeatCache : downFeatCache
+                );
+
+                if (r != null) {
+                    // ⚠️ 如果你想看进度条，下面两行最好先注释
+                    // printOrderEvaluationDetails(orderId, enhancedDict, r, testRatio);
+                    // r.printDetailedReport();
+
+                    results.add(r);
                 }
-
+            } catch (IOException e) {
+                e.printStackTrace();
             }
 
-
-
+            pb.step(); // ⭐ 进度推进
         }
-
-        return orderIds.stream()
-                .limit(limit)
-                .map(orderId -> {
-                    int a = -1;
-                    if(upMap.containsKey(orderId)){a=1;}
-                    List<String> upIds = new ArrayList<>(upMap.keySet());
-                    List<String> downIds = new ArrayList<>(downMap.keySet());
-                    DecisionResult result = null;
-                    DecisionResult result1 = null;
-                    try {
-                        result = evaluateOrderPC(orderId,enhancedDict,a==1?upMap:downMap /*a==1?upMap:downMap*/, a==1?upIds:downIds/*a==1?upIds:downIds*/, testRatio);
-                    } catch (IOException e) {
-                        e.printStackTrace();
-                    }
-                    if (result != null) {
-                        // 打印每笔订单明细
-                        printOrderEvaluationDetails(orderId, enhancedDict, result, testRatio);
-                        result.printDetailedReport();
-                    }
-                    return result;
-                })
-                .filter(Objects::nonNull)
-                .collect(Collectors.toList());
     }
+
+    return results;
+}
+
     public List<DecisionResult> batchTestAllOrdersDTW(
             Map<String, OrderTimeSeries> enhancedDict, Map<String, OrderTimeSeries> enhancedDictLength,
             double testRatio,
@@ -1569,7 +1856,7 @@ public class SimilarityService {
 
     public String getAdmarkovResult(OrderTimeSeries target){
         String result = "";
-        System.out.println("=== 高级马尔可夫模型测试开始 ===");
+        if (VERBOSE) System.out.println("=== 高级马尔可夫模型测试开始 ===");
         AdvancedMarkovModel model = null;
         if (target.getValues().length >= 70) {
             int endIndex = (int)(target.getValues().length * 0.8); // 计算90%位置
@@ -1577,7 +1864,7 @@ public class SimilarityService {
             String[] valueTime = Arrays.copyOfRange(target.getValueTime(), 0, endIndex);
             String orderId = target.getOrderId();
 
-            System.out.println("加载数据成功：订单ID=" + orderId + ", 数据点数=" + values.length);
+            if (VERBOSE) System.out.println("加载数据成功：订单ID=" + orderId + ", 数据点数=" + values.length);
             model = new AdvancedMarkovModel(values, valueTime, orderId);
         }
 
@@ -1585,7 +1872,7 @@ public class SimilarityService {
 
 
         if (model == null) {
-            System.out.println("无法加载测试数据，测试终止。");
+            if (VERBOSE) System.out.println("无法加载测试数据，测试终止。");
             return "";
         }
 

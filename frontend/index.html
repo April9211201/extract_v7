@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>量化交易分析系统</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+            background-color: #f5f5f5;
+            color: #333;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        h1 {
+            color: #2c3e50;
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .tabs {
+            display: flex;
+            margin-bottom: 20px;
+            border-bottom: 1px solid #ddd;
+            flex-wrap: wrap;
+        }
+        .tab {
+            padding: 10px 20px;
+            cursor: pointer;
+            background-color: #f1f1f1;
+            border: 1px solid #ddd;
+            border-bottom: none;
+            margin-right: 5px;
+            margin-bottom: -1px;
+            border-radius: 5px 5px 0 0;
+        }
+        .tab.active {
+            background-color: #fff;
+            font-weight: bold;
+        }
+        .tab-content {
+            display: none;
+            background-color: #fff;
+            padding: 20px;
+            border: 1px solid #ddd;
+            border-radius: 0 5px 5px 5px;
+            min-height: 500px;
+        }
+        .file-input-wrapper {
+            position: relative;
+            overflow: hidden;
+            display: inline-block;
+            margin-bottom: 15px;
+        }
+        .file-input-wrapper input[type="file"] {
+            position: absolute;
+            left: 0;
+            top: 0;
+            opacity: 0;
+            cursor: pointer;
+            font-size: 100px;
+        }
+        .file-input-button {
+            display: inline-block;
+            background-color: #3498db;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .file-input-button:hover {
+            background-color: #2980b9;
+        }
+        .file-name {
+            margin-left: 10px;
+            color: #666;
+        }
+        .progress-bar {
+            width: 100%;
+            height: 20px;
+            background-color: #f1f1f1;
+            border-radius: 4px;
+            overflow: hidden;
+            margin-top: 10px;
+            display: none;
+        }
+        .progress-bar-fill {
+            height: 100%;
+            background-color: #3498db;
+            width: 0%;
+            transition: width 0.3s ease;
+        }
+        .tab-content.active {
+            display: block;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+        }
+        input[type="text"], select {
+            width: 100%;
+            padding: 8px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+        }
+        button {
+            background-color: #3498db;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 16px;
+        }
+        button:hover {
+            background-color: #2980b9;
+        }
+        .results {
+            margin-top: 20px;
+            padding: 15px;
+            background-color: #f9f9f9;
+            border-radius: 4px;
+        }
+        .chart-container {
+            margin-top: 20px;
+            height: 400px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 15px;
+        }
+        th, td {
+            padding: 8px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+        }
+        th {
+            background-color: #f2f2f2;
+        }
+        .error {
+            color: red;
+        }
+        .success {
+            color: green;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+    <div class="container">
+        <h1>量化交易分析系统</h1>
+        
+        <div class="tabs">
+            <div class="tab active" onclick="openTab('batch-test')">批量测试</div>
+            <div class="tab" onclick="openTab('single-analysis')">单订单分析</div>
+            <div class="tab" onclick="openTab('similarity-calculator')">相似度计算</div>
+            <div class="tab" onclick="openTab('data-visualization')">数据可视化</div>
+            <div class="tab" onclick="openTab('csvUpload')">CSV文件上传</div>
+        </div>
+        
+        <div id="batch-test" class="tab-content active">
+            <h2>批量测试</h2>
+            <div class="form-group">
+                <label for="filePath">文件路径:</label>
+                <input type="text" id="filePath" placeholder="输入数据文件路径">
+            </div>
+            <div class="form-group">
+                <label for="dataLengthPercentage">数据长度百分比:</label>
+                <select id="dataLengthPercentage">
+                    <option value="50">50%</option>
+                    <option value="60">60%</option>
+                    <option value="70">70%</option>
+                    <option value="80" selected>80%</option>
+                    <option value="90">90%</option>
+                    <option value="100">100%</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="distanceType">距离计算方法:</label>
+                <select id="distanceType">
+                    <option value="pearson" selected>皮尔逊相关系数</option>
+                    <option value="manhattan">曼哈顿距离</option>
+                    <option value="euclidean">欧几里得距离</option>
+                    <option value="cosine">余弦相似度</option>
+                    <option value="dtw">动态时间规整</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label for="kValue">K值 (近邻数量):</label>
+                <input type="text" id="kValue" value="3" placeholder="输入K值">
+            </div>
+            <div class="form-group">
+                <label for="windowSize">窗口大小:</label>
+                <input type="text" id="windowSize" value="5" placeholder="输入窗口大小">
+            </div>
+            <button onclick="runBatchTest()">运行批量测试</button>
+            
+            <div id="batchTestResults" class="results">
+                <h3>测试结果</h3>
+                <div id="batchTestStatus"></div>
+                <div id="batchTestData" style="display: none;">
+                    <p>正确率: <span id="accuracy"></span></p>
+                    <p>总订单数: <span id="totalOrders"></span></p>
+                    <p>正确订单数: <span id="correctOrders"></span></p>
+                    
+                    <h4>决策分布</h4>
+                    <div class="chart-container">
+                        <canvas id="decisionDistributionChart"></canvas>
+                    </div>
+                    
+                    <h4>利润统计</h4>
+                    <p>平均利润: <span id="avgProfit"></span></p>
+                    <p>最大利润: <span id="maxProfit"></span></p>
+                    <p>最小利润: <span id="minProfit"></span></p>
+                    <p>总利润: <span id="totalProfit"></span></p>
+                </div>
+            </div>
+        </div>
+        
+        <div id="single-analysis" class="tab-content">
+            <h2>单订单分析</h2>
+            <!-- 单订单分析表单和结果 -->
+            <div class="form-group">
+                <label for="orderId">订单ID:</label>
+                <input type="text" id="orderId" placeholder="输入订单ID">
+            </div>
+            <button onclick="analyzeSingleOrder()">分析订单</button>
+            
+            <div id="singleAnalysisResults" class="results">
+                <h3>分析结果</h3>
+                <div id="singleAnalysisStatus"></div>
+            </div>
+        </div>
+        
+        <div id="similarity-calculator" class="tab-content">
+            <h2>相似度计算</h2>
+            <!-- 相似度计算表单和结果 -->
+            <div class="form-group">
+                <label for="orderId1">订单ID 1:</label>
+                <input type="text" id="orderId1" placeholder="输入第一个订单ID">
+            </div>
+            <div class="form-group">
+                <label for="orderId2">订单ID 2:</label>
+                <input type="text" id="orderId2" placeholder="输入第二个订单ID">
+            </div>
+            <div class="form-group">
+                <label for="similarityDistanceType">距离计算方法:</label>
+                <select id="similarityDistanceType">
+                    <option value="pearson" selected>皮尔逊相关系数</option>
+                    <option value="manhattan">曼哈顿距离</option>
+                    <option value="dtw">动态时间规整</option>
+                </select>
+            </div>
+            <button onclick="calculateSimilarity()">计算相似度</button>
+            
+            <div id="similarityResults" class="results">
+                <h3>相似度结果</h3>
+                <div id="similarityValue"></div>
+            </div>
+        </div>
+        
+        <div id="data-visualization" class="tab-content">
+            <h2>数据可视化</h2>
+            <!-- 数据可视化内容 -->
+            <div class="form-group">
+                <label for="visualizationFilePath">文件路径:</label>
+                <input type="text" id="visualizationFilePath" placeholder="输入数据文件路径">
+            </div>
+            <button onclick="loadDataForVisualization()">加载数据</button>
+            
+            <div id="dataVisualizationResults" class="results">
+                <h3>数据可视化</h3>
+                <div class="chart-container">
+                    <canvas id="dataChart"></canvas>
+                </div>
+            </div>
+        </div>
+        
+        <div id="csvUpload" class="tab-content">
+            <h2>CSV文件上传</h2>
+            <p>请选择并上传CSV格式的交易数据文件，系统将解析文件内容并显示订单信息。</p>
+            
+            <div class="form-group">
+                <label for="csvFile">选择CSV文件</label>
+                <div class="file-input-wrapper">
+                    <span class="file-input-button">选择文件</span>
+                    <input type="file" id="csvFile" accept=".csv">
+                    <span class="file-name" id="fileName">未选择文件</span>
+                </div>
+            </div>
+            
+            <button onclick="uploadCsvFile()" id="uploadButton" disabled>上传文件</button>
+            
+            <div class="progress-bar" id="progressBar">
+                <div class="progress-bar-fill" id="progressBarFill"></div>
+            </div>
+            
+            <div class="results" id="uploadResults">
+                <!-- 上传结果将显示在这里 -->
+            </div>
+        </div>
+    </div>
+
+    <script src="/frontend/js/main.js"></script>
+</body>
+</html>
